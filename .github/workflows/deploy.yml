@@ -1,0 +1,42 @@
+# Despliegue automático: cada push a main construye la imagen Docker,
+# la sube a GitHub Container Registry (GHCR) y despliega esa imagen en Render.
+name: Despliegue automático
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write # permite subir la imagen a GHCR con el GITHUB_TOKEN
+
+env:
+  IMAGEN: ghcr.io/${{ github.repository }}
+
+jobs:
+  construir-y-desplegar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el código del repositorio
+        uses: actions/checkout@v7
+
+      - name: Iniciar sesión en GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Construir la imagen Docker
+        run: docker build -t "$IMAGEN:$GITHUB_SHA" -t "$IMAGEN:latest" .
+
+      - name: Subir la imagen al registro
+        run: docker push --all-tags "$IMAGEN"
+
+      - name: Desplegar la nueva imagen en Render
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          # En el primer push el servicio de Render todavía no existe: solo se publica la imagen.
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "Aún no existe el secreto RENDER_DEPLOY_HOOK_URL; se omite el despliegue."
+            exit 0
+          fi
+          IMAGEN_COMMIT=$(jq -rn --arg v "$IMAGEN:$GITHUB_SHA" '$v|@uri')
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL&imgURL=$IMAGEN_COMMIT"
